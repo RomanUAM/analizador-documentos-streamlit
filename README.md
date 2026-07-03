@@ -9,8 +9,12 @@ App en Streamlit para transformar documentos `.docx` no estructurados en una bas
 - Crea una base de datos con tablas normalizadas.
 - Segmenta el texto.
 - Normaliza términos, incluyendo singular/plural.
+- Permite quitar palabras manualmente desde la interfaz.
 - Filtra términos demasiado frecuentes y poco frecuentes.
 - Calcula frecuencias, bigramas y trigramas.
+- Genera nubes de palabras, bigramas y trigramas.
+- Muestra matriz sección-término.
+- Muestra distribución de sentimiento.
 - Construye redes complejas de términos, bigramas y trigramas.
 - Detecta comunidades semánticas.
 - Calcula PageRank, grado ponderado e intermediación.
@@ -51,4 +55,3 @@ La forma más directa es usar Streamlit Community Cloud:
 - `requirements.txt`: dependencias.
 - `outputs/analizador_documentos_streamlit.py`: copia de trabajo del script.
 - `outputs/mejoras_streamlit_grafo_conocimiento.md`: notas técnicas de ampliación.
-

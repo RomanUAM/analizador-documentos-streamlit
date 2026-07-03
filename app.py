@@ -165,6 +165,15 @@ def tokenizar(texto: str, extras: set[str] | None = None) -> list[str]:
     return tokens
 
 
+def parsear_exclusiones(texto: str) -> set[str]:
+    exclusiones = set()
+    for item in re.split(r"[,;\n]+", texto or ""):
+        termino = normalizar_termino(item)
+        if termino:
+            exclusiones.add(termino)
+    return exclusiones
+
+
 def sentimiento(texto: str) -> tuple[str, float]:
     tokens = tokenizar(texto)
     pos = sum(t in POSITIVAS for t in tokens)
@@ -448,11 +457,19 @@ def analizar_red(aristas: pd.DataFrame, frecuencias: pd.DataFrame, etiqueta: str
     }
 
 
-def analizar_segmentos(segmentos: pd.DataFrame, min_df: int, max_df_ratio: float) -> dict[str, pd.DataFrame]:
+def analizar_segmentos(
+    segmentos: pd.DataFrame,
+    min_df: int,
+    max_df_ratio: float,
+    exclusiones_usuario: set[str] | None = None,
+) -> dict[str, pd.DataFrame]:
+    exclusiones_usuario = exclusiones_usuario or set()
     datos = segmentos.copy()
     datos["texto_limpio"] = datos["texto"].map(limpiar)
     datos = datos[datos["texto_limpio"] != ""].reset_index(drop=True)
-    datos["tokens_lista"] = datos["texto_limpio"].map(tokenizar)
+    datos["tokens_lista"] = datos["texto_limpio"].map(
+        lambda texto: tokenizar(texto, extras=exclusiones_usuario)
+    )
 
     df_counter = Counter()
     for tokens in datos["tokens_lista"]:
@@ -463,7 +480,12 @@ def analizar_segmentos(segmentos: pd.DataFrame, min_df: int, max_df_ratio: float
             "termino": termino,
             "document_frequency": df,
             "df_ratio": df / total_docs,
-            "incluido": int(df >= min_df and df / total_docs <= max_df_ratio),
+            "exclusion_manual": int(termino in exclusiones_usuario),
+            "incluido": int(
+                df >= min_df
+                and df / total_docs <= max_df_ratio
+                and termino not in exclusiones_usuario
+            ),
         }
         for termino, df in df_counter.items()
     ]).sort_values(["incluido", "document_frequency"], ascending=[False, False])
@@ -656,6 +678,108 @@ def fig_barras_frecuencia(frecuencias: pd.DataFrame, top: int = 25):
     return fig
 
 
+def fig_nube(datos: pd.DataFrame, etiqueta: str, frecuencia: str, titulo: str, top: int = 55):
+    fig, ax = plt.subplots(figsize=(11, 7))
+    ax.axis("off")
+    if datos.empty or etiqueta not in datos.columns or frecuencia not in datos.columns:
+        ax.text(.5, .5, "Sin datos para nube", ha="center", va="center")
+        ax.set_title(titulo)
+        return fig
+    tabla = datos[[etiqueta, frecuencia]].dropna().copy()
+    tabla[etiqueta] = tabla[etiqueta].astype(str)
+    tabla = (
+        tabla.groupby(etiqueta, as_index=False)[frecuencia].sum()
+        .nlargest(top, frecuencia)
+        .reset_index(drop=True)
+    )
+    if tabla.empty:
+        ax.text(.5, .5, "Sin datos para nube", ha="center", va="center")
+        return fig
+    maximo = max(1, tabla[frecuencia].max())
+    ocupados = []
+    for indice, fila in tabla.iterrows():
+        texto = str(fila[etiqueta])
+        relativo = fila[frecuencia] / maximo
+        tamano = 9 + 32 * relativo
+        ancho = min(.82, max(.04, len(texto) * tamano / 900))
+        alto = tamano / 280
+        ubicacion = None
+        for paso in range(1200):
+            angulo = paso * .55
+            radio = .018 * math.sqrt(paso)
+            x = .5 + radio * math.cos(angulo)
+            y = .5 + .68 * radio * math.sin(angulo)
+            caja = (x - ancho / 2, y - alto / 2, x + ancho / 2, y + alto / 2)
+            if caja[0] < .02 or caja[2] > .98 or caja[1] < .06 or caja[3] > .92:
+                continue
+            if not any(
+                not (caja[2] < o[0] or caja[0] > o[2] or caja[3] < o[1] or caja[1] > o[3])
+                for o in ocupados
+            ):
+                ubicacion = (x, y)
+                ocupados.append(caja)
+                break
+        if ubicacion:
+            ax.text(
+                *ubicacion,
+                texto,
+                fontsize=tamano,
+                ha="center",
+                va="center",
+                color=plt.cm.viridis(.15 + .75 * indice / max(1, len(tabla) - 1)),
+                fontweight="bold" if relativo > .55 else "normal",
+                transform=ax.transAxes,
+            )
+    ax.set_title(titulo)
+    fig.tight_layout()
+    return fig
+
+
+def fig_sentimiento(segmentos: pd.DataFrame):
+    fig, ax = plt.subplots(figsize=(8, 4.8))
+    conteo = segmentos["sentimiento"].value_counts().reindex(
+        ["positivo", "neutral", "negativo"], fill_value=0
+    )
+    ax.bar(conteo.index, conteo.values, color=["#2a9d8f", "#aab2bd", "#d95d5d"])
+    ax.set_title("Segmentos por sentimiento")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.grid(axis="y", alpha=.18)
+    for i, valor in enumerate(conteo.values):
+        ax.text(i, valor, str(valor), ha="center", va="bottom")
+    fig.tight_layout()
+    return fig
+
+
+def fig_matriz_seccion_termino(segment_terms: pd.DataFrame, top: int = 25):
+    fig, ax = plt.subplots(figsize=(11, 7))
+    if segment_terms.empty:
+        ax.text(.5, .5, "Sin datos", ha="center", va="center")
+        ax.axis("off")
+        return fig
+    top_terms = (
+        segment_terms.groupby("termino")["frecuencia"].sum()
+        .nlargest(top)
+        .index
+    )
+    matriz = (
+        segment_terms[segment_terms["termino"].isin(top_terms)]
+        .pivot_table(index="seccion", columns="termino", values="frecuencia", aggfunc="sum", fill_value=0)
+    )
+    if matriz.empty:
+        ax.text(.5, .5, "Sin matriz", ha="center", va="center")
+        ax.axis("off")
+        return fig
+    imagen = ax.imshow(matriz.values, aspect="auto", cmap="viridis")
+    ax.set_xticks(range(len(matriz.columns)))
+    ax.set_xticklabels(matriz.columns, rotation=55, ha="right", fontsize=8)
+    ax.set_yticks(range(len(matriz.index)))
+    ax.set_yticklabels([str(x)[:55] for x in matriz.index], fontsize=8)
+    ax.set_title("Matriz sección-término")
+    fig.colorbar(imagen, ax=ax, fraction=.025, pad=.02)
+    fig.tight_layout()
+    return fig
+
+
 def fig_red(aristas: pd.DataFrame, metricas: pd.DataFrame, top_edges: int = 120):
     fig, ax = plt.subplots(figsize=(11, 8))
     ax.axis("off")
@@ -732,12 +856,23 @@ def fig_red_semantica(nodos: pd.DataFrame, aristas: pd.DataFrame, titulo: str, t
     return fig
 
 
-def procesar_archivo(nombre: str, datos: bytes, min_df: int, max_df_ratio: float) -> dict[str, pd.DataFrame]:
+def procesar_archivo(
+    nombre: str,
+    datos: bytes,
+    min_df: int,
+    max_df_ratio: float,
+    exclusiones_usuario: set[str] | None = None,
+) -> dict[str, pd.DataFrame]:
     if not nombre.lower().endswith(".docx"):
         raise ValueError("Esta versión procesa DOCX. Convierte otros formatos a .docx o agrega un extractor.")
     base = extraer_docx(datos)
     base["segments"] = crear_segmentos(base["paragraphs"], base["table_cells"])
-    analisis = analizar_segmentos(base["segments"], min_df=min_df, max_df_ratio=max_df_ratio)
+    analisis = analizar_segmentos(
+        base["segments"],
+        min_df=min_df,
+        max_df_ratio=max_df_ratio,
+        exclusiones_usuario=exclusiones_usuario,
+    )
     kg = construir_grafo_conocimiento(base, analisis)
     metadata = pd.DataFrame([{
         "filename": nombre,
@@ -760,6 +895,14 @@ with st.sidebar:
     min_df = st.slider("Quitar términos poco frecuentes: mínimo de segmentos", 1, 20, 2)
     max_df_ratio = st.slider("Quitar términos demasiado frecuentes: máximo % de segmentos", 0.10, 1.00, 0.75)
     top_n = st.slider("Términos visibles", 10, 80, 30)
+    palabras_excluir = st.text_area(
+        "Palabras a quitar del análisis",
+        placeholder="Ejemplo: documento, persona, dato\nUna por línea o separadas por comas",
+        help="Se normalizan sin acentos y singular/plural. Afecta frecuencias, n-gramas, redes, nubes y grafo.",
+    )
+    exclusiones_usuario = parsear_exclusiones(palabras_excluir)
+    if exclusiones_usuario:
+        st.caption("Excluidas: " + ", ".join(sorted(exclusiones_usuario)))
 
 archivo = st.file_uploader("Sube un archivo DOCX no estructurado", type=["docx"])
 
@@ -770,7 +913,13 @@ if archivo is None:
 datos = archivo.read()
 with st.status("Procesando documento", expanded=True) as status:
     st.write("Extrayendo párrafos y tablas del DOCX")
-    tablas = procesar_archivo(archivo.name, datos, min_df=min_df, max_df_ratio=max_df_ratio)
+    tablas = procesar_archivo(
+        archivo.name,
+        datos,
+        min_df=min_df,
+        max_df_ratio=max_df_ratio,
+        exclusiones_usuario=exclusiones_usuario,
+    )
     st.write("Creando tablas analíticas y grafo de conocimiento")
     sqlite_data = guardar_sqlite(tablas)
     status.update(label="Documento procesado", state="complete")
@@ -793,6 +942,7 @@ tabs = st.tabs([
     "Calidad y vocabulario",
     "Análisis textual",
     "N-gramas",
+    "Visualizaciones",
     "Redes y comunidades",
     "Grafo de conocimiento",
     "Evidencia",
@@ -813,7 +963,11 @@ with tabs[1]:
     derecha.dataframe(excluidos, use_container_width=True, hide_index=True)
 
 with tabs[2]:
-    st.pyplot(fig_barras_frecuencia(tablas["term_frequencies"], top_n), use_container_width=True)
+    col_a, col_b = st.columns([1.25, 1])
+    with col_a:
+        st.pyplot(fig_barras_frecuencia(tablas["term_frequencies"], top_n), use_container_width=True)
+    with col_b:
+        st.pyplot(fig_sentimiento(tablas["segments"]), use_container_width=True)
     st.subheader("Frecuencias")
     st.dataframe(tablas["term_frequencies"], use_container_width=True, hide_index=True)
     st.subheader("Coocurrencias")
@@ -835,6 +989,30 @@ with tabs[3]:
     st.dataframe(tablas["segment_ngrams"].head(800), use_container_width=True, hide_index=True)
 
 with tabs[4]:
+    vista = st.radio(
+        "Visualización",
+        ["Nube de palabras", "Nube de bigramas", "Nube de trigramas", "Matriz sección-término"],
+        horizontal=True,
+    )
+    if vista == "Nube de palabras":
+        st.pyplot(
+            fig_nube(tablas["term_frequencies"], "termino", "frecuencia", "Nube de palabras", top_n),
+            use_container_width=True,
+        )
+    elif vista == "Nube de bigramas":
+        st.pyplot(
+            fig_nube(tablas["bigrams"], "ngrama", "frecuencia", "Nube de bigramas", top_n),
+            use_container_width=True,
+        )
+    elif vista == "Nube de trigramas":
+        st.pyplot(
+            fig_nube(tablas["trigrams"], "ngrama", "frecuencia", "Nube de trigramas", top_n),
+            use_container_width=True,
+        )
+    else:
+        st.pyplot(fig_matriz_seccion_termino(tablas["segment_terms"], top_n), use_container_width=True)
+
+with tabs[5]:
     red_tipo = st.radio("Red", ["Términos", "Bigramas", "Trigramas"], horizontal=True)
     if red_tipo == "Términos":
         nodos_red = tablas["network_terminos_nodes"]
@@ -867,7 +1045,7 @@ with tabs[4]:
     st.subheader("Conexiones principales")
     st.dataframe(aristas_red.head(500), use_container_width=True, hide_index=True)
 
-with tabs[5]:
+with tabs[6]:
     tipos = sorted(tablas["kg_nodes"]["tipo"].dropna().unique()) if not tablas["kg_nodes"].empty else []
     tipo_sel = st.multiselect("Tipos de nodo", tipos, default=tipos[:8])
     relaciones = sorted(tablas["kg_edges"]["relacion"].dropna().unique()) if not tablas["kg_edges"].empty else []
@@ -894,7 +1072,7 @@ with tabs[5]:
     st.subheader("Aristas filtradas")
     st.dataframe(aristas.head(500), use_container_width=True, hide_index=True)
 
-with tabs[6]:
+with tabs[7]:
     q = st.text_input("Buscar palabra o frase en segmentos originales")
     evidencia = tablas["segments"]
     if q:
@@ -905,7 +1083,7 @@ with tabs[6]:
         hide_index=True,
     )
 
-with tabs[7]:
+with tabs[8]:
     st.download_button(
         "Descargar base SQLite",
         sqlite_data,
