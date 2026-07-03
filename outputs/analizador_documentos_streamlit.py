@@ -395,7 +395,7 @@ def analizar_red(aristas: pd.DataFrame, frecuencias: pd.DataFrame, etiqueta: str
 
     for _, _, data in g.edges(data=True):
         data["distancia"] = 1 / max(1, data.get("weight", 1))
-    pagerank = nx.pagerank(g, weight="weight")
+    pagerank = calcular_pagerank_ponderado(g)
     intermediacion = nx.betweenness_centrality(g, weight="distancia")
     grado = dict(g.degree())
     grado_ponderado = dict(g.degree(weight="weight"))
@@ -455,6 +455,53 @@ def analizar_red(aristas: pd.DataFrame, frecuencias: pd.DataFrame, etiqueta: str
         f"network_{etiqueta}_edges": aristas_out,
         f"network_{etiqueta}_communities": comunidades_df,
     }
+
+
+def calcular_pagerank_ponderado(
+    g: nx.Graph,
+    alpha: float = 0.85,
+    max_iter: int = 100,
+    tol: float = 1.0e-8,
+) -> dict[str, float]:
+    """PageRank ponderado sin SciPy para despliegues ligeros en Streamlit Cloud."""
+    nodos = list(g.nodes)
+    n = len(nodos)
+    if n == 0:
+        return {}
+    if n == 1:
+        return {nodos[0]: 1.0}
+
+    pr = {nodo: 1.0 / n for nodo in nodos}
+    pesos_salida = {
+        nodo: sum(max(0.0, float(data.get("weight", 1))) for _, _, data in g.edges(nodo, data=True))
+        for nodo in nodos
+    }
+
+    for _ in range(max_iter):
+        anterior = pr
+        base = (1.0 - alpha) / n
+        pr = {nodo: base for nodo in nodos}
+        masa_colgante = alpha * sum(
+            anterior[nodo] for nodo in nodos if pesos_salida.get(nodo, 0.0) <= 0.0
+        ) / n
+
+        for origen in nodos:
+            total = pesos_salida.get(origen, 0.0)
+            if total <= 0.0:
+                continue
+            for destino, data in g[origen].items():
+                peso = max(0.0, float(data.get("weight", 1)))
+                pr[destino] += alpha * anterior[origen] * peso / total
+
+        if masa_colgante:
+            for nodo in nodos:
+                pr[nodo] += masa_colgante
+
+        if sum(abs(pr[nodo] - anterior[nodo]) for nodo in nodos) < tol:
+            break
+
+    total = sum(pr.values()) or 1.0
+    return {nodo: valor / total for nodo, valor in pr.items()}
 
 
 def analizar_segmentos(
@@ -631,7 +678,7 @@ def calcular_metricas_grafo(nodos: pd.DataFrame, aristas: pd.DataFrame) -> pd.Da
         g.add_node(fila.id, label=fila.label, tipo=fila.tipo)
     for fila in aristas.itertuples(index=False):
         g.add_edge(fila.source, fila.target, weight=fila.peso, relacion=fila.relacion)
-    pr = nx.pagerank(g, weight="weight") if g.number_of_nodes() else {}
+    pr = calcular_pagerank_ponderado(g) if g.number_of_nodes() else {}
     grado = dict(g.degree(weight="weight"))
     return pd.DataFrame([
         {
